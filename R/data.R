@@ -19,6 +19,8 @@
 #'   stores the movie review. The second stores the labels (0 = negative, 1 = positive). The last column stores the id.
 #'   The purpose of the data is for illustration in vignettes and for tests.
 #'
+#'   The data set can be found on Hugging Face: <https://huggingface.co/datasets/stanfordnlp/imdb>
+#'
 #' @docType data
 #' @format data.frame
 #' @family Data Sets

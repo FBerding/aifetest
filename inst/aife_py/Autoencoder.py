@@ -17,352 +17,364 @@ import types
 
 import torch
 
+from .Activations import get_act_fct
 from .CLSUtils import save_config, write_config_to_json
+from .Layers import layer_fourier_transformation
+from .Normalizers import get_layer_normalization
+
+
+def _resolve_num_heads(embed_dim: int, requested_heads: int) -> int:
+    """Return the largest divisor of embed_dim <= requested_heads (>= 1)."""
+    for h in range(max(1, int(requested_heads)), 0, -1):
+        if embed_dim % h == 0:
+            return h
+    return 1
 
 
 class layer_switch_pad_values(torch.nn.Module):
+    """Replace padded elements indicated by mask with a new pad value."""
+
     def __init__(self, pad_value_old, pad_value_new):
         super().__init__()
-
-        if isinstance(pad_value_old, torch.Tensor):
-            self.pad_value_old = pad_value_old.detach()
-        else:
-            self.pad_value_old = torch.tensor(pad_value_old)
-
-        if isinstance(pad_value_new, torch.Tensor):
-            self.pad_value_new = pad_value_new.detach()
-        else:
-            self.pad_value_new = torch.tensor(pad_value_new)
-
-    def forward(self, x):
-        features = x.size(2)
-        time_sums = torch.sum(x, dim=2)
-        mask = time_sums == features * self.pad_value_old
-        mask = torch.reshape(
-            torch.repeat_interleave(mask, repeats=features, dim=1),
-            (x.size(dim=0), x.size(dim=1), features),
+        self.register_buffer(
+            "pad_value_old",
+            pad_value_old.detach().clone().float()
+            if isinstance(pad_value_old, torch.Tensor)
+            else torch.tensor(pad_value_old, dtype=torch.float),
         )
-        z = torch.where(condition=mask, input=self.pad_value_new, other=x)
-        return z
+        self.register_buffer(
+            "pad_value_new",
+            pad_value_new.detach().clone().float()
+            if isinstance(pad_value_new, torch.Tensor)
+            else torch.tensor(pad_value_new, dtype=torch.float),
+        )
+
+    def forward(self, x, mask=None):
+        if mask is None:
+            mask = torch.all(x == self.pad_value_old, dim=2, keepdim=True)
+        return torch.where(condition=mask, input=self.pad_value_new, other=x)
 
 
 class DenseAutoencoder_with_Mask_PT(torch.nn.Module):
+    """Masked Dense/Conv Autoencoder and Variational Autoencoder for text embeddings."""
+
     def __init__(
         self,
         features_in,
         features_out,
+        times,
+        vae,
+        add_residual,
+        encoder_dropout,
+        encoder_attention,
+        encoder_attention_heads,
+        decoder_dropout,
+        decoder_share_weights,
+        decoder_linear,
         noise_factor,
+        fe_type,
+        fe_normalization,
+        fe_act_fct,
         pad_value,
         orthogonal_method,
         te_n_layers=3,
     ):
         super().__init__()
-        # Save configuration to dict
+        # Persist constructor config for ModelTrainerManager / DDP serialization
         self.config = save_config(locals())
-        # static mehthod for saving dict
         self.save_config = types.MethodType(write_config_to_json, self)
 
-        self.features_in = features_in
-        self.features_out = features_out
-        self.noise_factor = noise_factor
-        self.n_layers = te_n_layers
-        self.difference = self.features_in - self.features_out
-        # Calculate feature sizes
-        dims = []
-        for i in range(self.n_layers + 1):
-            fraction = i / self.n_layers
-            dim = math.ceil(self.features_in - self.difference * fraction)
-            dims.append(dim)
-        # Create Weights
-        self.encoder_layer_names = []
-        for i in range(self.n_layers):
-            name = f"param_w{i+1}"
-            out_d = dims[i + 1]
-            in_d = dims[i]
-            # Register
-            param = torch.nn.Parameter(torch.randn(out_d, in_d))
-            self.register_parameter(name, param)
-            self.encoder_layer_names.append(name)
-            # Apply orthogonal parametrizations
-            if orthogonal_method != "None":
-                torch.nn.utils.parametrizations.orthogonal(
-                    module=self, name=name, orthogonal_map=orthogonal_method
-                )
-        # Add Padding Layer
-        if pad_value != 0:
-            self.switch_pad_value_start = layer_switch_pad_values(
-                pad_value_old=pad_value, pad_value_new=0
-            )
-            self.switch_pad_value_final = layer_switch_pad_values(
-                pad_value_old=0, pad_value_new=pad_value
-            )
-        else:
-            self.switch_pad_value_start = None
-            self.switch_pad_value_final = None
+        self.features_in = int(features_in)
+        self.times = int(times)
+        self.features_out = int(features_out)
+        self.noise_factor = float(noise_factor)
+        self.n_layers = int(te_n_layers)
+        self.decoder_share_weights = bool(decoder_share_weights)
+        self.is_vae = bool(vae)
+        self.static_residual = True
+        self.add_residual = bool(add_residual)
 
-    def forward(self, x, encoder_mode=False):
-        # Switch padding value if necessary
-        if self.switch_pad_value_start is not None:
-            x = self.switch_pad_value_start(x)
-        if encoder_mode == False:
-            # Add noise
-            if self.training:
-                mask = self.get_mask(x, self.features_in)
-                y = x + self.add_noise(x)
-                y = ~mask * y
-            else:
-                y = x
-            # Encoder Part
-            for name in self.encoder_layer_names:
-                w = getattr(self, name)
-                y = torch.nn.functional.linear(y, weight=w)
-            # Latent Space
-            latent_space = y * ~self.get_mask(x, self.features_out)
-            # Decoder Part
-            for name in reversed(self.encoder_layer_names):
-                w = getattr(self, name)
-                y = torch.nn.functional.linear(
-                    y, weight=torch.transpose(w, dim0=1, dim1=0)
-                )
-            # Switch padding value back if necessary
-            if self.switch_pad_value_start is not None:
-                y = self.switch_pad_value_final(y)
-            return y, latent_space
-        elif encoder_mode == True:
-            # Encoder Part
-            y = x
-            for name in self.encoder_layer_names:
-                w = getattr(self, name)
-                y = torch.nn.functional.linear(y, weight=w)
-            y = y * ~self.get_mask(y, self.features_out)
-            # Switch padding value back if necessary
-            if self.switch_pad_value_start is not None:
-                y = self.switch_pad_value_final(y)
-            return y
+        self.encoder_attention = encoder_attention
+        self.encoder_attention_heads = int(encoder_attention_heads)
+        self.has_attention = encoder_attention != "None"
+        self.attention_req_mask = encoder_attention == "MultiHead"
 
-    def get_mask(self, x, features):
-        time_sums = torch.sum(x, dim=2, keepdim=True)  # (B,T,1)
-        mask = time_sums == 0
-        mask = mask.expand((x.size(0), x.size(1), features))
-        return mask.detach()
-
-    def add_noise(self, x):
-        noise = self.noise_factor * torch.rand(
-            size=x.size(), device=x.device, dtype=x.dtype
+        self.register_buffer(
+            "pad_value",
+            pad_value.clone().float()
+            if isinstance(pad_value, torch.Tensor)
+            else torch.tensor(pad_value, dtype=torch.float),
         )
-        return noise.detach()
 
+        self.fe_type = fe_type
+        self.is_conv = fe_type == "Conv"
+        if fe_type not in ("Dense", "Conv"):
+            raise ValueError(f"Unsupported fe_type: {fe_type!r}")
 
-class DenseAutoencoder_with_Mask_PT_Times(torch.nn.Module):
-    def __init__(
-        self,
-        features_in,
-        features_out,
-        time_in,
-        time_out,
-        noise_factor,
-        pad_value,
-        orthogonal_method,
-        te_n_layers=3,
-    ):
-        super().__init__()
+        # Interpolate layer feature dimensions from features_in to features_out
+        diff = self.features_in - self.features_out
+        dims = [
+            math.ceil(self.features_in - diff * (i / self.n_layers))
+            for i in range(self.n_layers + 1)
+        ]
 
-        # Save configuration to dict
-        self.config = save_config(locals())
-        # static mehthod for saving dict
-        self.save_config = types.MethodType(write_config_to_json, self)
-
-        # self.injection_value = torch.nn.parameter.Parameter(data=torch.ones((1)))
-        if isinstance(pad_value, torch.Tensor):
-            self.pad_value = pad_value.detach()
+        # Compute sequence lengths and right-padding per layer (guaranteed <= self.times)
+        if self.is_conv:
+            self.seq_len = [self.times]
+            self.padding = []
+            min_len = 1 if self.times <= 1 else 2
+            for i in range(self.n_layers):
+                t_in = self.seq_len[i]
+                t_out = max(min_len, math.ceil(t_in / 2))
+                self.padding.append(2 * t_out - t_in)
+                self.seq_len.append(t_out)
         else:
-            self.pad_value = torch.tensor(pad_value)
+            self.seq_len = [self.times] * (self.n_layers + 1)
+            self.padding = [0] * self.n_layers
 
-        self.features_in = features_in
-        self.features_out = features_out
-        self.time_in = time_in
-        self.time_out = time_out
-        self.noise_factor = noise_factor
-        self.n_layers = te_n_layers
+        # Latent bottleneck projections
+        if self.is_vae:
+            self.mu_layer = torch.nn.Linear(self.features_out, self.features_out, bias=True)
+            self.sd_layer = torch.nn.Linear(self.features_out, self.features_out, bias=True)
+            torch.nn.init.orthogonal_(self.mu_layer.weight)
+            torch.nn.init.orthogonal_(self.sd_layer.weight)
+        else:
+            self.final_dense = torch.nn.Linear(self.features_out, self.features_out, bias=True)
+            torch.nn.init.orthogonal_(self.final_dense.weight)
 
-        # 1. Feature-Dimensionen pro Layer berechnen (Höhe)
-        self.feature_diff = self.features_in - self.features_out
-        f_dims = []
-        for i in range(self.n_layers + 1):
-            fraction = i / self.n_layers
-            dim = math.ceil(self.features_in - self.feature_diff * fraction)
-            f_dims.append(dim)
+        self.decoder_head = torch.nn.Linear(self.features_in, self.features_in, bias=True)
 
-        # 2. Zeit-Dimensionen pro Layer berechnen (Breite)
-        self.time_diff = self.time_in - self.time_out
-        t_dims = []
-        for i in range(self.n_layers + 1):
-            fraction = i / self.n_layers
-            dim = math.ceil(self.time_in - self.time_diff * fraction)
-            t_dims.append(dim)
+        self.encoder_layers = torch.nn.ModuleList()
+        self.encoder_lns = torch.nn.ModuleList()
+        self.attention = torch.nn.ModuleList()
+        self.residual_connections = torch.nn.ModuleList()
 
-        # Parameter-Namen-Listen
-        self.encoder_dense_f_names = []
-        self.encoder_dense_t_names = []
+        self.decoder_params = torch.nn.ParameterList()
+        self.decoder_params_res = torch.nn.ParameterList()
+        self.decoder_biases = torch.nn.ParameterList()
+        self.decoder_lns = torch.nn.ModuleList()
+
+        self.activation_encoder = torch.nn.ModuleList()
+        self.activation_decoder = torch.nn.ModuleList()
+        self.dropout_encoder = torch.nn.ModuleList()
+        self.dropout_decoder = torch.nn.ModuleList()
+
+        self.is_SwiGLU_encoder = fe_act_fct == "SwiGLU"
+        self.is_SwiGLU_decoder = (not decoder_linear) and (fe_act_fct == "SwiGLU")
 
         for i in range(self.n_layers):
-            in_f = f_dims[i]
-            out_f = f_dims[i + 1]
+            in_d, out_d = dims[i], dims[i + 1]
 
-            in_t = t_dims[i]
-            out_t = t_dims[i + 1]
-
-            # --- DENSE LAYER FÜR FEATURES ---
-            # Form: (out_features, in_features)
-            df_w_name = f"dense_f_w{i+1}"
-            df_b_name = f"dense_f_b{i+1}"
-            param_dfw = torch.nn.Parameter(torch.randn(out_f, in_f))
-            param_dfb = torch.nn.Parameter(torch.zeros(out_f))
-            self.register_parameter(df_w_name, param_dfw)
-            self.register_parameter(df_b_name, param_dfb)
-            self.encoder_dense_f_names.append((df_w_name, df_b_name))
-
-            # --- DENSE LAYER FÜR ZEIT ---
-            # Form: (out_features, in_features) -> wirkt auf die transformierte T-Dimension
-            dt_w_name = f"dense_t_w{i+1}"
-            dt_b_name = f"dense_t_b{i+1}"
-            param_dtw = torch.nn.Parameter(torch.randn(out_t, in_t))
-            param_dtb = torch.nn.Parameter(torch.zeros(out_t))
-            self.register_parameter(dt_w_name, param_dtw)
-            self.register_parameter(dt_b_name, param_dtb)
-            self.encoder_dense_t_names.append((dt_w_name, dt_b_name))
-
-            if orthogonal_method != "None":
+            if self.is_conv:
+                layer = torch.nn.Conv1d(in_d, out_d, kernel_size=2, stride=2, padding=0, bias=True)
+            else:
+                layer = torch.nn.Linear(in_d, out_d, bias=True)
+            torch.nn.init.orthogonal_(layer.weight)
+            if orthogonal_method != "None" and not self.is_conv:
                 torch.nn.utils.parametrizations.orthogonal(
-                    module=self, name=df_w_name, orthogonal_map=orthogonal_method
+                    module=layer, name="weight", orthogonal_map=orthogonal_method
                 )
-                torch.nn.utils.parametrizations.orthogonal(
-                    module=self, name=dt_w_name, orthogonal_map=orthogonal_method
+            self.encoder_layers.append(layer)
+
+            if self.encoder_attention == "MultiHead":
+                eff_heads = _resolve_num_heads(out_d, self.encoder_attention_heads)
+                self.attention.append(
+                    torch.nn.MultiheadAttention(
+                        embed_dim=out_d, num_heads=eff_heads, dropout=0.0, bias=True, batch_first=True
+                    )
                 )
-            # Add Padding Layer
-        if pad_value != 0:
-            self.switch_pad_value_start = layer_switch_pad_values(
-                pad_value_old=pad_value, pad_value_new=0.0
+            elif self.encoder_attention == "Fourier":
+                self.attention.append(layer_fourier_transformation())
+
+            if not self.decoder_share_weights:
+                dec_w = torch.nn.Parameter(torch.empty_like(layer.weight))
+                torch.nn.init.orthogonal_(dec_w)
+                self.decoder_params.append(dec_w)
+
+            if self.add_residual:
+                if self.is_conv:
+                    res = torch.nn.Conv1d(in_d, out_d, kernel_size=2, stride=2, padding=0, bias=False)
+                else:
+                    res = torch.nn.Linear(in_d, out_d, bias=False)
+                torch.nn.init.orthogonal_(res.weight)
+                if self.static_residual:
+                    for p in res.parameters():
+                        p.requires_grad = False
+                self.residual_connections.append(res)
+
+                if not self.decoder_share_weights:
+                    dec_res_w = torch.nn.Parameter(
+                        res.weight.detach().clone(), requires_grad=not self.static_residual
+                    )
+                    self.decoder_params_res.append(dec_res_w)
+
+            self.decoder_biases.append(torch.nn.Parameter(torch.zeros(in_d)))
+
+            self.encoder_lns.append(
+                get_layer_normalization(
+                    name=fe_normalization, times=self.seq_len[i], features=in_d, pad_value=0.0, eps=1e-6
+                )
             )
-            self.switch_pad_value_final = layer_switch_pad_values(
-                pad_value_old=0.0, pad_value_new=pad_value
+            self.decoder_lns.append(
+                get_layer_normalization(
+                    name=fe_normalization, times=self.seq_len[i + 1], features=out_d, pad_value=0.0, eps=1e-6
+                )
             )
-        else:
-            self.switch_pad_value_start = None
-            self.switch_pad_value_final = None
+
+            self.activation_encoder.append(get_act_fct(name=fe_act_fct, input_dim=in_d, output_dim=out_d))
+            if decoder_linear:
+                self.activation_decoder.append(get_act_fct(name="None"))
+            else:
+                self.activation_decoder.append(get_act_fct(name=fe_act_fct, input_dim=out_d, output_dim=in_d))
+
+            if i < self.n_layers - 1:
+                self.dropout_encoder.append(torch.nn.Dropout(p=encoder_dropout))
+                self.dropout_decoder.append(torch.nn.Dropout(p=decoder_dropout))
+            else:
+                self.dropout_encoder.append(torch.nn.Identity())
+                self.dropout_decoder.append(torch.nn.Identity())
 
     def forward(self, x, encoder_mode=False):
-        # Input-Form: (B, T, F)
-        time_sums = torch.sum(x, dim=2)
-        mask = time_sums == self.features_in * self.pad_value
-        mask_features = torch.unsqueeze(mask, dim=2).expand(x.size()).detach()
+        mask = self.get_mask(x)
+        x = x * ~mask
+        mask_latent = mask[:, : self.seq_len[-1], :]
 
-        # Switch padding value if necessary
-        if self.switch_pad_value_start is not None:
-            x = self.switch_pad_value_start(x)
+        hidden_states = self.encoder(x, mask)
+        if encoder_mode:
+            latent_space = self.mu_layer(hidden_states) if self.is_vae else self.final_dense(hidden_states)
+            return self.add_pad_value(latent_space, mask_latent)
 
-        if not encoder_mode:
-            if self.training:
-                y = x + self.add_noise(x)
-            else:
-                y = x
-            # y = torch.where(mask_features, self.injection_value, y)
-            y = torch.where(mask_features, 0.0, y)
-            # ---- ENCODER ----
-            for idx in range(self.n_layers):
-                # A) Feature-Reduktion via Dense (B, T, F_in) -> (B, T, F_out)
-                df_w, df_b = self.encoder_dense_f_names[idx]
-                y = torch.nn.functional.linear(
-                    y, weight=getattr(self, df_w), bias=getattr(self, df_b)
-                )
-
-                # B) Zeit-Reduktion via Dense
-                # Drehen auf (B, F, T), damit T am Ende steht
-                y = y.transpose(1, 2)
-                dt_w, dt_b = self.encoder_dense_t_names[idx]
-                y = torch.nn.functional.linear(
-                    y, weight=getattr(self, dt_w), bias=getattr(self, dt_b)
-                )  # -> (B, F, T_out)
-                # Zurückdrehen auf (B, T, F)
-                y = y.transpose(1, 2)
-
-            latent_space = y  # Form: (B, T_latent, F_latent)
-
-            # ---- DECODER ----
-            for idx in reversed(range(self.n_layers)):
-                # A) Transponierter Zeit-Schritt (T_out -> T_in)
-                y = y.transpose(1, 2)  # Drehen zu (B, F, T)
-                dt_w, _ = self.encoder_dense_t_names[idx]
-                # Invertieren durch Transponieren der Gewichtsmatrix (.t())
-                y = torch.nn.functional.linear(y, weight=getattr(self, dt_w).t())
-                y = y.transpose(1, 2)  # Zurück zu (B, T, F)
-
-                # B) Transponierter Feature-Schritt (F_out -> F_in)
-                df_w, _ = self.encoder_dense_f_names[idx]
-                y = torch.nn.functional.linear(y, weight=getattr(self, df_w).t())
-
-            y = torch.where(mask_features, self.pad_value, y)
-            if self.switch_pad_value_start is not None:
-                y = self.switch_pad_value_final(y)
-            return y, latent_space
-
+        if self.is_vae:
+            mu = self.mu_layer(hidden_states)
+            log_var = self.sd_layer(hidden_states)
+            std = torch.exp(0.5 * torch.clamp(log_var, max=10.5))
+            latent_space = (mu + torch.randn_like(std) * std) * ~mask_latent
         else:
-            # Reiner Encoder-Mode
-            y = torch.where(mask_features, 0.0, x)
-            for idx in range(self.n_layers):
-                df_w, df_b = self.encoder_dense_f_names[idx]
-                y = torch.nn.functional.linear(
-                    y, weight=getattr(self, df_w), bias=getattr(self, df_b)
-                )
+            latent_space = self.final_dense(hidden_states) * ~mask_latent
+            mu = torch.zeros_like(latent_space)
+            log_var = torch.zeros_like(latent_space)
 
-                y = y.transpose(1, 2)
-                dt_w, dt_b = self.encoder_dense_t_names[idx]
-                y = torch.nn.functional.linear(
-                    y, weight=getattr(self, dt_w), bias=getattr(self, dt_b)
-                )
-                y = y.transpose(1, 2)
+        latent_padded = self.add_pad_value(latent_space, mask_latent)
+        target = self.decoder(output_mask=mask, y=latent_space)
+        target = self.add_pad_value(target, mask)
+        return target, latent_padded, mu, log_var, mask, mask_latent
 
-                # Switch padding value back if necessary
-                if self.switch_pad_value_start is not None:
-                    y = self.switch_pad_value_final(y)
-            return y
+    def encoder(self, x, mask):
+        y = ~mask * (x + self.add_noise(x)) if self.training else x
+
+        for idx, layer in enumerate(self.encoder_layers):
+            y_start = y
+            in_mask = mask[:, : self.seq_len[idx], :].squeeze(2)
+            out_mask_3d = mask[:, : self.seq_len[idx + 1], :]
+
+            y, _ = self.encoder_lns[idx](y, in_mask)
+            if self.is_conv:
+                if self.padding[idx] > 0:
+                    y = torch.nn.functional.pad(y, pad=(0, 0, 0, self.padding[idx]), mode="constant", value=0.0)
+                y = layer(y.permute(0, 2, 1)).permute(0, 2, 1)
+            else:
+                y = layer(y)
+
+            y = self.activation_encoder[idx](y, y_start) if self.is_SwiGLU_encoder else self.activation_encoder[idx](y)
+
+            if self.has_attention:
+                if self.attention_req_mask:
+                    attn_out = self.attention[idx](
+                        query=y, key=y, value=y, key_padding_mask=out_mask_3d.squeeze(2)
+                    )[0]
+                    y = y + attn_out
+                else:
+                    y = y + self.attention[idx](y)
+
+            y = self.dropout_encoder[idx](y)
+
+            if self.add_residual:
+                if self.is_conv:
+                    y_res_in = (
+                        torch.nn.functional.pad(y_start, pad=(0, 0, 0, self.padding[idx]), mode="constant", value=0.0)
+                        if self.padding[idx] > 0
+                        else y_start
+                    )
+                    res = self.residual_connections[idx](y_res_in.permute(0, 2, 1)).permute(0, 2, 1)
+                else:
+                    res = self.residual_connections[idx](y_start)
+                y = y + res
+
+            y = y * ~out_mask_3d
+        return y
+
+    def decoder(self, output_mask, y):
+        # Traverse layers in reverse order
+        for rev_idx in range(self.n_layers):
+            enc_idx = self.n_layers - 1 - rev_idx
+            layer = self.encoder_layers[enc_idx]
+            b_dec = self.decoder_biases[enc_idx]
+            t_in = self.seq_len[enc_idx + 1]
+            t_out = self.seq_len[enc_idx]
+
+            w = layer.weight if self.decoder_share_weights else self.decoder_params[enc_idx]
+            y_start = y
+            in_mask = output_mask[:, :t_in, :].squeeze(2)
+            out_mask_3d = output_mask[:, :t_out, :]
+
+            y, _ = self.decoder_lns[enc_idx](y, in_mask)
+            if self.is_conv:
+                y = torch.nn.functional.conv_transpose1d(
+                    y.permute(0, 2, 1), weight=w, bias=b_dec, stride=2, padding=0, output_padding=0
+                ).permute(0, 2, 1)
+                y = y[:, :t_out, :]
+            else:
+                y = torch.nn.functional.linear(y, weight=w.t(), bias=b_dec)
+
+            y = (
+                self.activation_decoder[enc_idx](y, y_start)
+                if self.is_SwiGLU_decoder
+                else self.activation_decoder[enc_idx](y)
+            )
+            y = self.dropout_decoder[enc_idx](y)
+
+            if self.add_residual:
+                rw = (
+                    self.residual_connections[enc_idx].weight
+                    if self.decoder_share_weights
+                    else self.decoder_params_res[enc_idx]
+                )
+                if self.is_conv:
+                    res = torch.nn.functional.conv_transpose1d(
+                        y_start.permute(0, 2, 1), weight=rw, stride=2, padding=0, output_padding=0
+                    ).permute(0, 2, 1)[:, :t_out, :]
+                else:
+                    res = torch.nn.functional.linear(y_start, weight=rw.t())
+                y = y + res
+
+            y = y * ~out_mask_3d
+
+        y = self.decoder_head(y[:, : self.times, :])
+        return y * ~output_mask
+
+    def get_mask(self, x):
+        return torch.all(x == self.pad_value, dim=2, keepdim=True).detach()
 
     def add_noise(self, x):
-        noise = self.noise_factor * torch.rand(
-            size=x.size(), device=x.device, dtype=x.dtype
-        )
-        return noise.detach()
+        return (self.noise_factor * torch.rand(size=x.size(), device=x.device, dtype=x.dtype)).detach()
+
+    def add_pad_value(self, x, mask):
+        return torch.where(condition=mask, input=self.pad_value, other=x)
+
+    def times_out(self):
+        return int(min(self.seq_len))
 
 
 @torch.inference_mode()
 def TeFeatureExtractorBatchExtract(model, dataset, batch_size):
-
     device = "cuda" if torch.cuda.is_available() else "cpu"
-
-    if device == "cpu":
-        dtype = torch.float
-        model.to(device, dtype=dtype)
-    else:
-        dtype = torch.float
-        model.to(device, dtype=dtype)
-
+    dtype = torch.float
+    model.to(device, dtype=dtype)
     model.eval()
-    predictionloader = torch.utils.data.DataLoader(
-        dataset, batch_size=batch_size, shuffle=False
-    )
 
-    iteration = 0
-    for batch in predictionloader:
-        inputs = batch["input"]
-        inputs = inputs.to(device, dtype=dtype)
-        predictions = model(inputs, encoder_mode=True)
-
-        if iteration == 0:
-            predictions_list = predictions.to("cpu")
-        else:
-            predictions_list = torch.concatenate(
-                (predictions_list, predictions.to("cpu")), axis=0, out=None
-            )
-        iteration += 1
-
-    return predictions_list
+    loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=False)
+    chunks = [
+        model(batch["input"].to(device, dtype=dtype), encoder_mode=True).to("cpu")
+        for batch in loader
+    ]
+    return torch.cat(chunks, dim=0)

@@ -73,15 +73,29 @@ get_best_state_point <- function(plot_data, measure) {
 #' @keywords internal
 #' @noRd
 get_used_state_point <- function(plot_data, measure, checkpoints) {
-  values_avg_iota <- plot_data[["avg_iota"]][, "validation_mean"]
-  values_bbc <- plot_data[["balanced_accuracy"]][, "validation_mean"]
-  values_loss <- plot_data[["loss"]][, "validation_mean"]
-  values_epoch <- plot_data[["loss"]][, "epoch"]
-  values_acc <- plot_data[["accuracy"]][, "validation_mean"]
-  values_s_avg_iota <- plot_data[["s_avg_iota"]][, "validation_mean"]
+  # Support classifier histories (with avg_iota) and feature extractor histories
+  if ("avg_iota" %in% names(plot_data)) {
+    values_avg_iota <- plot_data[["avg_iota"]][, "validation_mean"]
+    values_bbc <- plot_data[["balanced_accuracy"]][, "validation_mean"]
+    values_loss <- plot_data[["loss"]][, "validation_mean"]
+    values_epoch <- plot_data[["loss"]][, "epoch"]
+    values_acc <- plot_data[["accuracy"]][, "validation_mean"]
+    values_s_avg_iota <- plot_data[["s_avg_iota"]][, "validation_mean"]
 
-  complete_values <- cbind(values_epoch, values_avg_iota, values_bbc, values_loss, values_acc, values_s_avg_iota)
-  colnames(complete_values) <- c("epoch", "avg_iota", "balanced_accuracy", "loss", "accuracy", "s_avg_iota")
+    complete_values <- cbind(values_epoch, values_avg_iota, values_bbc, values_loss, values_acc, values_s_avg_iota)
+    colnames(complete_values) <- c("epoch", "avg_iota", "balanced_accuracy", "loss", "accuracy", "s_avg_iota")
+  } else {
+    values_epoch <- plot_data[["loss"]][, "epoch"]
+    fe_cols <- intersect(
+      c("loss", "recon", "kld", "mmd", "magnitude", "pairwise_cosine", "mean_euc_distance", "decor"),
+      names(plot_data)
+    )
+    complete_values <- do.call(
+      cbind,
+      c(list(epoch = values_epoch), lapply(fe_cols, function(m) plot_data[[m]][, "validation_mean"]))
+    )
+    colnames(complete_values) <- c("epoch", fe_cols)
+  }
 
   if (is.null(checkpoints)) {
     best_values <- subset(complete_values, subset = complete_values[, 2L] == max(complete_values[, 2L]))

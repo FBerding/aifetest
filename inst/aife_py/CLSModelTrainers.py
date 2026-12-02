@@ -101,18 +101,28 @@ class PCModelWithLoss(BaseModelWithLoss):
 class TEFEModelWithLoss(BaseModelWithLoss):
     def __init__(self, model: torch.nn.Module, loss_fct: torch.nn.Module) -> None:
         super().__init__(model, loss_fct)
+        self.epoch = 0
+        self.epochs = 1
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
+
+    def set_total_epochs(self, epochs: int) -> None:
+        self.epochs = max(1, int(epochs))
 
     @override
     def forward(
         self,
         static_input: torch.Tensor,
         static_target: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, tuple[Any, ...], list[torch.Tensor]]:
         output = self.model(static_input, encoder_mode=False)
-        predictions = output[0]
-        latent_space = output[1]
-        loss = self.loss_fct(predictions, static_target, latent_space)
-        return loss, output
+        predictions, latent_space, mu, log_var, mask, mask_latent = output
+        beta = max(0.0, min(self.epoch / self.epochs, 1.0))
+        loss, diagnostic = self.loss_fct(
+            predictions, static_target, latent_space, mu, log_var, mask, mask_latent, beta=beta
+        )
+        return loss, output, diagnostic
 
 
 # =================================================================================================
@@ -264,7 +274,9 @@ class ModelTrainerBase(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def check_convergence(self, train_results: dict[str, torch.Tensor]) -> bool:
+    def check_convergence(
+        self, train_results: dict[str, torch.Tensor], epoch: int
+    ) -> bool:
         raise NotImplementedError
 
     @staticmethod
@@ -279,13 +291,14 @@ class ModelTrainerBase(ABC):
             name: np.full((count, epochs), -100.0) for name in metric_names
         }
         storage["checkpoints"] = np.zeros(epochs)
+        storage["final_epoch"] = np.zeros(1, dtype=np.int64)
 
         return storage
 
     @staticmethod
     def add_metrics(
-        metrics: dict[str, torch.Tensor],
-        storage: dict[str, torch.Tensor],
+        metrics: dict[str, Any],
+        storage: dict[str, Any],
         cblock: str,
         epoch: int,
     ) -> None:
@@ -297,7 +310,9 @@ class ModelTrainerBase(ABC):
         idx = indices[cblock]
 
         for key, value in metrics.items():
-            storage[key][idx, epoch] = value
+            storage[key][idx, epoch] = (
+                value.item() if isinstance(value, torch.Tensor) else float(value)
+            )
 
     @staticmethod
     def save_metric_storage(
@@ -830,6 +845,7 @@ class ClassifierTrainerBase(ModelTrainerBase):
 
     @override
     def run_epochs(self) -> None:
+        tmp_epoch = 0
         for epoch in range(self.config.epochs):
             self.prepare_epoch(epoch)
 
@@ -842,6 +858,7 @@ class ClassifierTrainerBase(ModelTrainerBase):
             # Update logger
             self.logger_writer.reset_value(level="bottom")
             self.logger_writer.inc_value(level="middle")
+            tmp_epoch = epoch + 1
             if "val" in result_dict:
                 val_results = result_dict["val"]
                 # Callback-------------------------------------------------------------------
@@ -865,18 +882,28 @@ class ClassifierTrainerBase(ModelTrainerBase):
                     best_loss=self.best_val_loss,
                     elc=self.elc,
                 )
-                # Check if there are furhter information for training-----------------------
-                # If there are no addtiononal information. Stop training and continue
-                if self.check_convergence(result_dict["train"]):
+                # Stop early on convergence or patience expiry
+                if self.check_convergence(result_dict["train"], epoch):
+                    self.metric_storage["final_epoch"][0] = tmp_epoch
                     break
+        self.metric_storage["final_epoch"][0] = tmp_epoch
 
     @override
-    def check_convergence(self, train_results: dict[str, torch.Tensor]) -> bool:
-        if train_results["loss"] < 1e-3 and train_results["s_avg_iota"] >= 0.98:
+    def check_convergence(
+        self, train_results: dict[str, torch.Tensor], epoch: int
+    ) -> bool:
+        converged = (
+            train_results["loss"] < 1e-3 and train_results["s_avg_iota"] >= 0.98
+        )
+        patience_exceeded = (
+            epoch > self.elc + self.config.patience
+            and epoch
+            > self.config.lr_warm_up_ratio * self.config.epochs + self.config.patience
+        )
+        if converged or patience_exceeded:
             self.log("\n")
             return True
-        else:
-            return False
+        return False
 
 
 class StandardClassifierTrainer(ClassifierTrainerBase):
@@ -1594,9 +1621,11 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
     @override
     def build_loss(self) -> torch.nn.Module:
         return feature_extractor_loss(
-            batch_size=self.config.batch_size,
-            times=self.config.times,
-            features=self.config.features,
+            pad_value=self.config.pad_value,
+            loss_type=self.config.fe_loss_type,
+            alpha=self.config.fe_loss_alpha,
+            p_lambda=self.config.fe_loss_lambda,
+            features_in=self.config.features,
         )
 
     @override
@@ -1620,7 +1649,9 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
 
     @override
     def build_model_with_loss(self) -> BaseModelWithLoss:
-        return TEFEModelWithLoss(model=self.model, loss_fct=self.loss_fct)
+        wrapper = TEFEModelWithLoss(model=self.model, loss_fct=self.loss_fct)
+        wrapper.set_total_epochs(self.config.epochs)
+        return wrapper
 
     @override
     def create_static_container(self) -> None:
@@ -1637,9 +1668,18 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
 
     @override
     def create_metric_container(self) -> None:
-        # Numpys for Saving Training History
+        # Track total loss and all 7 FE diagnostic components
         self.metric_storage = self.create_metric_storage(
-            metric_names=["loss"],
+            metric_names=[
+                "loss",
+                "recon",
+                "kld",
+                "mmd",
+                "magnitude",
+                "pairwise_cosine",
+                "mean_euc_distance",
+                "decor",
+            ],
             epochs=self.config.epochs,
             inc_test="test" in self.tokenized_dataset_splits,
         )
@@ -1647,11 +1687,16 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
             float("inf"), device=self.safe_device, dtype=self.safe_dtype
         )
 
-    def check_and_set_checkpoints_loss(self, epoch: int, val_loss: torch.Tensor):
-        if self.config.use_callback and val_loss <= self.best_val_loss:
+    def check_and_set_checkpoints_loss(self, epoch: int, val_loss: float | torch.Tensor):
+        val_loss_t = (
+            val_loss
+            if isinstance(val_loss, torch.Tensor)
+            else torch.tensor(val_loss, device=self.safe_device, dtype=self.safe_dtype)
+        )
+        if self.config.use_callback and val_loss_t <= self.best_val_loss:
             self.save_trainer_model()
 
-            self.best_val_loss = val_loss
+            self.best_val_loss = val_loss_t
             self.metric_storage["checkpoints"][epoch] = 1
             self.elc = epoch + 1
 
@@ -1661,13 +1706,23 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
         cblock: str,
         epoch: int,
         dataloader: DataLoader[Any],
-    ) -> dict[str, torch.Tensor]:
-        # Init Metrics
-        total_loss = torch.tensor(0.0, device=self.safe_device, dtype=self.safe_dtype)
+    ) -> dict[str, Any]:
+        diag_names = (
+            "recon",
+            "kld",
+            "mmd",
+            "magnitude",
+            "pairwise_cosine",
+            "mean_euc_distance",
+            "decor",
+        )
+        totals: dict[str, float] = {"loss": 0.0, **{k: 0.0 for k in diag_names}}
 
         is_train = cblock == "train"
+        origin_wrapper = cast(TEFEModelWithLoss, self.get_origin_model(self.trainer_model))
+        origin_wrapper.set_total_epochs(self.config.epochs)
+        origin_wrapper.set_epoch(epoch)
 
-        # Set state of the model
         self.trainer_model.train() if is_train else self.trainer_model.eval()
         ctx = (  # pyright: ignore[reportUnknownVariableType]
             torch.enable_grad() if is_train else torch.inference_mode()
@@ -1675,27 +1730,28 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
 
         with ctx:
             for batch in dataloader:
+                if is_train:
+                    self.optimizer.zero_grad(set_to_none=True)
+
                 self.static_input.copy_(batch["input"], non_blocking=True)
                 self.static_label.copy_(batch["labels"], non_blocking=True)
 
-                # Forward
                 with torch.autocast(
                     device_type=self.safe_device.type,
                     dtype=self.safe_amp_dtype,
                     enabled=self.safe_use_amp or False,
                 ):
-                    loss, output = self.trainer_model(
+                    loss, output, diagnostic = self.trainer_model(
                         static_input=self.static_input,
                         static_target=self.static_label,
                     )
 
-                # Backward
-                if cblock == "train":
+                if is_train:
                     self.scaler.scale(loss).backward()
                     self.scaler.unscale_(self.optimizer)
                     torch.nn.utils.clip_grad_norm_(
                         self.model.parameters(),
-                        max_norm=1.0,
+                        max_norm=0.5,
                         foreach=True,
                     )
                     self.scaler.step(self.optimizer)
@@ -1703,26 +1759,20 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
                     if self.scheduler is not None:
                         self.scheduler.step()
 
-                # Calculate CLS Statistics
                 loss = loss.detach()
-
                 if not torch.isfinite(loss):
                     raise ValueError("Non-finite loss detected: %s", loss.item())
 
-                output = output[0].detach()
+                totals["loss"] += float(loss.item())
+                for name, val in zip(diag_names, diagnostic):
+                    totals[name] += float(val.item()) if isinstance(val, torch.Tensor) else float(val)
 
-                # Metrics
-                total_loss += loss.item()
-
-                # Update log file
                 self.logger_writer.inc_value("bottom")
                 self.logger_writer.write_log()
                 self.logger_writer.write_history_log(self.metric_storage["loss"])
 
-        # Calc final metrics for epoch
-        results = {"loss": total_loss / len(dataloader)}
-
-        # Save metrics
+        n_batches = len(dataloader)
+        results = {k: v / n_batches for k, v in totals.items()}
         self.add_metrics(
             metrics=results, storage=self.metric_storage, cblock=cblock, epoch=epoch
         )
@@ -1730,25 +1780,24 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
 
     @override
     def run_epochs(self) -> None:
+        tmp_epoch = 0
         for epoch in range(self.config.epochs):
             self.prepare_epoch(epoch)
 
-            result_dict: dict[str, dict[str, torch.Tensor]] = {}
+            result_dict: dict[str, dict[str, Any]] = {}
             for split_name, split_ds in self.dataset_loaders.items():
                 result_dict[split_name] = self.run_epoch(
                     cblock=split_name, epoch=epoch, dataloader=split_ds
                 )
 
-            # Update logger
             self.logger_writer.reset_value(level="bottom")
             self.logger_writer.inc_value(level="middle")
+            tmp_epoch = epoch + 1
             if "val" in result_dict:
                 val_results = result_dict["val"]
-                # Callback-------------------------------------------------------------------
                 self.check_and_set_checkpoints_loss(
                     epoch=epoch, val_loss=val_results["loss"]
                 )
-                # Trace---------------------------------------------------------------------
                 self.progress_logger.print_epoch_results(
                     trace=self.config.trace,
                     loss_only=True,
@@ -1761,12 +1810,20 @@ class TEFeatureExtractorTrainer(ModelTrainerBase):
                     best_loss=self.best_val_loss,
                     elc=self.elc,
                 )
-
-                # Check if there are furhter information for training-----------------------
-                # If there are no addtiononal information. Stop training and continue
-                if self.check_convergence(result_dict["train"]):
+                if self.check_convergence(result_dict["train"], epoch):
+                    self.metric_storage["final_epoch"][0] = tmp_epoch
                     break
+        self.metric_storage["final_epoch"][0] = tmp_epoch
 
     @override
-    def check_convergence(self, train_results: dict[str, torch.Tensor]) -> bool:
-        return True
+    def check_convergence(
+        self, train_results: dict[str, torch.Tensor], epoch: int
+    ) -> bool:
+        if (
+            epoch > self.elc + self.config.patience
+            and epoch
+            > self.config.lr_warm_up_ratio * self.config.epochs + self.config.patience
+        ):
+            self.log("\n")
+            return True
+        return False

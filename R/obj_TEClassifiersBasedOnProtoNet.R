@@ -81,6 +81,8 @@ TEClassifiersBasedOnProtoNet <- R6::R6Class(
     #' @param loss_margin `r get_param_doc_desc("loss_margin")`
     #' @param sampling_separate `r get_param_doc_desc("sampling_separate")`
     #' @param sampling_shuffle `r get_param_doc_desc("sampling_shuffle")`
+    #' @param drop_last `r get_param_doc_desc("drop_last")`
+    #' @param patience `r get_param_doc_desc("patience")`
     #' @return Function does not return a value. It changes the object into a trained classifier.
     #' @details
     #'
@@ -129,10 +131,11 @@ TEClassifiersBasedOnProtoNet <- R6::R6Class(
                      lr_epochs = 50L,
                      optimizer = "AdamW",
                      amp = FALSE,
-                     comp_use=FALSE,
-                     comp_mode="reduce-overhead",
-                     ddp_use=FALSE,
-                     drop_last=TRUE) {
+                     comp_use = FALSE,
+                     comp_mode = "reduce-overhead",
+                     ddp_use = FALSE,
+                     drop_last = TRUE,
+                     patience = 250L) {
       private$do_training(args = get_called_args(n = 1L))
     },
     #---------------------------------------------------------------------------
@@ -697,6 +700,7 @@ TEClassifiersBasedOnProtoNet <- R6::R6Class(
         #test_data = test_data,
         test_data = NULL,
         epochs = as.integer(self$last_training$config$epochs),
+        patience = as.integer(self$last_training$config$patience),
         sampling_separate = self$last_training$config$sampling_separate,
         sampling_shuffle = self$last_training$config$sampling_shuffle,
         filepath = file.path(private$dir_checkpoint, "best_weights.pt"),
@@ -706,7 +710,8 @@ TEClassifiersBasedOnProtoNet <- R6::R6Class(
         log_write_interval = log_write_interval,
         log_top_value = log_top_value,
         log_top_total = log_top_total,
-        log_top_message = log_top_message
+        log_top_message = log_top_message,
+        drop_last = self$last_training$config$drop_last
       )
       trainer_manager=aife$ModelTrainerManager$ModelTrainerManager(
         model_type="ClassifierPrototype",

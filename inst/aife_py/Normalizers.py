@@ -21,21 +21,48 @@ import safetensors
 
 from .CLSUtils import get_SeqLen_from_mask, get_FeatureMask_from_mask
 
-class identity_layer(torch.nn.Module):
-  def __init__(self,pad_value=None,apply_masking=True):
-    super().__init__()
-    if not pad_value==None:
-      if isinstance(pad_value, torch.Tensor):
-          self.register_buffer("pad_value",pad_value.clone().float())
-      else:
-          self.register_buffer("pad_value",torch.tensor(pad_value,dtype=torch.float))
-    self.apply_masking=apply_masking
-  def forward(self,x,mask_times):
-    if self.apply_masking:
-      y=torch.where(get_FeatureMask_from_mask(mask_times,x.size(2)),self.pad_value,x)
-    else:
-      y=x
-    return y,mask_times
+class GlobalNormWithMask(nn.Module):
+    """Global normalization across batch, time, and features with masking and Bessel correction."""
+
+    def __init__(self, times, features, momentum=0.1, eps=1e-5, pad_value=0.0):
+        super().__init__()
+        self.momentum = momentum
+        self.eps = eps
+        if isinstance(pad_value, torch.Tensor):
+            self.register_buffer("pad_value", pad_value.clone().float())
+        else:
+            self.register_buffer("pad_value", torch.tensor(pad_value, dtype=torch.float))
+        self.register_buffer("running_mean", torch.zeros(1))
+        self.register_buffer("running_var", torch.ones(1))
+        self.weight = nn.Parameter(torch.ones(1))
+        self.bias = nn.Parameter(torch.zeros(1))
+
+    def forward(self, x, mask_times=None):
+        f = x.size(-1)
+        if mask_times is None:
+            mask_times = torch.zeros(x.shape[:-1], dtype=torch.bool, device=x.device)
+        valid_mask = ~mask_times.unsqueeze(-1)
+
+        if self.training:
+            # Count valid scalar elements and avoid division by zero
+            num_valid = torch.clamp(valid_mask.sum() * f, min=1.0)
+            x_masked = x * valid_mask
+            mean = x_masked.sum() / num_valid
+            var_biased = (((x - mean) * valid_mask) ** 2).sum() / num_valid
+            # Apply Bessel correction N / max(1, N - 1)
+            bessel = num_valid / torch.clamp(num_valid - 1.0, min=1.0)
+            var = var_biased * bessel
+
+            self.running_mean.copy_(self.running_mean + self.momentum * (mean.detach() - self.running_mean))
+            self.running_var.copy_(self.running_var + self.momentum * (var.detach() - self.running_var))
+        else:
+            mean = self.running_mean
+            var = self.running_var
+
+        x_norm = ((x - mean) / torch.sqrt(var + self.eps)) * self.weight + self.bias
+        x_final = torch.where(valid_mask, x_norm, self.pad_value)
+        return x_final, mask_times
+
 
 
 #LayerNorm_with_Mask------------------------------------------------------------
@@ -83,6 +110,7 @@ class LayerNorm_with_Mask(nn.Module):
         else:
             self.register_buffer("pad_value", torch.tensor(pad_value, dtype=torch.float))
         self.gamma = nn.Parameter(torch.ones(1, self.features))
+        self.beta = nn.Parameter(torch.zeros(1, self.features))
 
     def forward(self, x, mask_times=None):
         if mask_times is None:
@@ -92,7 +120,7 @@ class LayerNorm_with_Mask(nn.Module):
         mean = torch.sum(x_zeros, dim=-1, keepdim=True) / self.features
         var = torch.sum(torch.square(x_zeros - mean), dim=-1, keepdim=True) / self.features
         var = torch.sqrt(var + self.eps)
-        normalized = self.gamma * (x_zeros - mean) / var
+        normalized = self.gamma * (x_zeros - mean) / var + self.beta
         normalized = torch.where(mask_features, self.pad_value, normalized)
         return normalized, mask_times
 
@@ -404,14 +432,18 @@ class PowerNorm_with_Mask(nn.Module):
         return x_norm, mask_times
 
 
-def get_layer_normalization(name,times, features,pad_value,eps=1e-6):
-  if name=="LayerNorm":
-    return LayerNorm_with_Mask(times=times,features=features,pad_value=pad_value,eps=eps)
-  elif name=="BatchNorm":
-    return BatchNorm_with_Mask(features=features,pad_value=pad_value,eps=eps,alpha=0.1)
-  elif name=="RMSNorm":
-    return RMSNorm_with_Mask(features=features,pad_value=pad_value,eps=eps)
-  elif name=="PowerNorm":
-    return PowerNorm_with_Mask(features=features,pad_value=pad_value,eps=eps,alpha=0.9)
-  elif name=="None":
-    return identity_layer(pad_value=pad_value,apply_masking=True)
+def get_layer_normalization(name, times, features, pad_value, eps=1e-6):
+    if name == "LayerNorm":
+        return LayerNorm_with_Mask(times=times, features=features, pad_value=pad_value, eps=eps)
+    elif name == "BatchNorm":
+        return BatchNorm_with_Mask(features=features, pad_value=pad_value, eps=eps, alpha=0.1)
+    elif name == "RMSNorm":
+        return RMSNorm_with_Mask(features=features, pad_value=pad_value, eps=eps)
+    elif name == "PowerNorm":
+        return PowerNorm_with_Mask(features=features, pad_value=pad_value, eps=eps, alpha=0.9)
+    elif name == "GlobalNorm":
+        return GlobalNormWithMask(times=times, features=features, pad_value=pad_value, eps=eps)
+    elif name == "None":
+        return identity_layer(pad_value=pad_value, apply_masking=True)
+    else:
+        raise ValueError(f"Unknown normalization type: {name!r}")

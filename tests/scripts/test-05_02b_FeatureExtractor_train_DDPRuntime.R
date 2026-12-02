@@ -23,7 +23,7 @@ dataset_list <- list(
 ml_frameworks <- c("pytorch")
 
 method_list <- list(
-  "pytorch" = c("Dense","DenseTimes")
+  "pytorch" = c("Dense", "Conv")
 )
 
 # =============================================================================
@@ -72,11 +72,10 @@ for (framework in ml_frameworks) {
         name = "Test_extractor",
         label = "Test Extractor",
         text_embeddings = dataset_list[[data_type]],
-        features = 128,
-        method = method,
-        orthogonal_method = "matrix_exp",
-        te_n_layers=2,
-        times=3,
+        features = 128L,
+        fe_type = method,
+        orthogonal_method = "None",
+        te_n_layers = 2L,
         noise_factor = 0.2
       )
 
@@ -84,12 +83,14 @@ for (framework in ml_frameworks) {
       extractor$train(
         data_embeddings = dataset_list[[data_type]],
         data_val_size = 0.25,
+        fe_loss_type = "InfoVAELoss",
         sustain_track = TRUE,
         sustain_iso_code = "DEU",
         sustain_region = NULL,
         sustain_interval = 15,
         sustain_log_level = "error",
         epochs = 2,
+        patience = 2L,
         batch_size = 100,
         trace = random_bool_on_CI(),
         ml_trace = ml_trace,

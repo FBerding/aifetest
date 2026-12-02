@@ -533,7 +533,17 @@ ClassifiersBasedOnTextEmbeddings <- R6::R6Class(
         predicted_values = test_pred_cat
       )
 
-      # Save results
+      # Save results and optionally print test summary
+      if (self$last_training$config$trace) {
+        message(
+          "Data Set Type: Test", " | ",
+          "ACC: ", round(test_res["percentage_agreement"], digits = 3L), " | ",
+          "BACC: ", round(test_res["balanced_accuracy"], digits = 3L), " | ",
+          "KAlphaO: ", round(test_res["kalpha_ordinal"], digits = 3L), " | ",
+          "KAlphaN: ", round(test_res["kalpha_nominal"], digits = 3L), " | ",
+          "Avg. Iota: ", round(test_res["avg_iota2"], digits = 3L)
+        )
+      }
       self$reliability$test_metric[iteration, ] <- test_res
     },
     #--------------------------------------------------------------------------
@@ -725,9 +735,7 @@ ClassifiersBasedOnTextEmbeddings <- R6::R6Class(
         step = NULL
       )
 
-      # Generate syntetic cases if requested
-      # TODO: inc_synthetic = TRUE is not working
-      inc_synthetic = FALSE
+      # Generate synthetic cases if requested
       if (inc_synthetic) {
         data_manager$create_synthetic(
           trace = self$last_training$config$trace,
@@ -1082,6 +1090,7 @@ ClassifiersBasedOnTextEmbeddings <- R6::R6Class(
         compile_mode=self$last_training$config$comp_mode,
         lr_warm_up_ratio = self$last_training$config$lr_warm_up_ratio,
         epochs = as.integer(self$last_training$config$epochs),
+        patience = as.integer(self$last_training$config$patience),
         trace = as.integer(self$last_training$config$ml_trace),
         use_callback = use_callback,
         batch_size = as.integer(self$last_training$config$batch_size),

@@ -55,3 +55,8 @@ Deprecated
 ^cran-comments\.md$
 ^\.positai$
 ^\.claude$
+^\.aistudio$
+^package\.json$
+^dev_server\.mjs$
+^node_modules$
+

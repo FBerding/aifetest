@@ -18,10 +18,12 @@ editor_options:
 
 **Classifiers**
 
+- Changed all layers to pre-layer normalization and updated default normalization/pooling settings.
 - Added an new type of classifiers which are a combination of classical and prototypical classifiers.
   ('TEClassifierSequentialReferencePoint' and 'TEClassifierParallelReferencePoint').
 - Added 'FocalLossOrdinal' and 'MultiWayContrastiveLossFCOrdinal' as new losses for ordinal scales.
 - Added a new *experimental* Assignment-Error-Loss (AEMLoss) based on Berding and Pargmann (2022).
+- Added 'GlobalNorm' normalization and 'CosineAnnealing' learning rate scheduler.
 - NANs in loss now raise an error.
 - The number of epochs for learning rate calculation can now be determined by the user.
 - Added gradient clipping to training loops.
@@ -30,15 +32,16 @@ editor_options:
 - Added a new method to plot classification performance across folds.
 - Added a final normalization layer to all models.
 - Rewrite DataCollator for TEClassifierPrototype to speed up learning.
+- Added a parameter `patience` for early stopping alongside `drop_last`.
 
 **TEFeatureExtractor**
 
 - NANs in loss now raise an error.
-- FeatureExtractor now allow to choose the number of layers.
+- FeatureExtractor can now compress the number of chunks/times via `fe_type = "Conv"` and supports optional VAE, residual connections, attention (`MultiHead`/`Fourier`), and configurable losses (`InfoVAELoss`, `MagnitudeDegreeLoss`, `NMAELoss`, `NMAEDeCorLoss`).
 - The number of epochs for learning rate calculation can now be determined by the user.
 - TEFeatureExtractors now support compilation to speed up training.
-- Removed LSTM method.
-- Added new method 'DenseTimes' that reduces the embeddings on both features and times.
+- Removed LSTM and DenseTimes methods in favor of `fe_type = c("Dense", "Conv")`.
+- Added a parameter `patience` for early stopping alongside `drop_last` and diagnostic history plots.
 
 **EmbeddedText**
 

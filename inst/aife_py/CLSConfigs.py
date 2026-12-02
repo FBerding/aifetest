@@ -22,6 +22,7 @@ class BaseTrainConfig:
 
     # --- Core training -------------------------------------------------
     epochs: int
+    patience: int = 250
     lr_rate: float
     lr_warm_up_ratio: float
     lr_min: float
@@ -83,3 +84,7 @@ class PrototypeClassifierTrainConfig(BaseTrainConfig):
 @dataclass(kw_only=True)
 class TEFeatureExtractorTrainConfig(BaseTrainConfig):
     batch_size: int
+    pad_value: float = 0.0
+    fe_loss_type: str = "InfoVAELoss"
+    fe_loss_alpha: float = 0.0
+    fe_loss_lambda: float = 2.0

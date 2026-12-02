@@ -158,6 +158,7 @@ ModelsBasedOnTextEmbeddings <- R6::R6Class(
       # Select the performance measure to display
       plot_data <- plot_data_all[[measure]]
       checkpoints <- data_prepared[["checkpoints"]]
+      final_epoch <- data_prepared[["final_epoch"]]
 
       # Create Plot
       if (measure == "loss") {
@@ -170,6 +171,22 @@ ModelsBasedOnTextEmbeddings <- R6::R6Class(
         y_label <- "Average Iota"
       } else if (measure == "s_avg_iota") {
         y_label <- "Smoothed Average Iota"
+      } else if (measure == "recon") {
+        y_label <- "Unweighted Normalized Mean Absolute Error (NMAE)"
+      } else if (measure == "kld") {
+        y_label <- "Unweighted Kullback-Leibler Divergence"
+      } else if (measure == "mmd") {
+        y_label <- "Unweighted Maximum Mean Discrepancy (MMD)"
+      } else if (measure == "magnitude") {
+        y_label <- "Unweighted Magnitude Error"
+      } else if (measure == "pairwise_cosine") {
+        y_label <- "Unweighted Pairwise Cosine Distance"
+      } else if (measure == "mean_euc_distance") {
+        y_label <- "Scaling Error"
+      } else if (measure == "decor") {
+        y_label <- "De-Correlation Loss"
+      } else {
+        y_label <- measure
       }
 
       # set x_min and x_max if they are NULL
@@ -177,9 +194,19 @@ ModelsBasedOnTextEmbeddings <- R6::R6Class(
         x_min <- 1L
       }
       if (is.null_or_na(x_max)) {
-        x_max <- nrow(plot_data)
+        # Respect early-stopping final_epoch with safe fallback to nrow(plot_data)
+        if (is.list(final_epoch)) {
+          valid_epochs <- unlist(final_epoch)
+          valid_epochs <- valid_epochs[!is.na(valid_epochs) & valid_epochs > 0L]
+          x_max <- if (length(valid_epochs) > 0L) as.integer(max(valid_epochs)) else nrow(plot_data)
+        } else if (!is.null(final_epoch) && !is.na(final_epoch[1L]) && final_epoch[1L] > 0L) {
+          x_max <- as.integer(final_epoch[1L])
+        } else {
+          x_max <- nrow(plot_data)
+        }
+        x_max <- min(x_max, nrow(plot_data))
       }
-      plot_data <- plot_data[x_min:x_max, ]
+      plot_data <- plot_data[x_min:x_max, , drop = FALSE]
 
       # Set y_min and y_max if they are NULL
       data_colnames <- setdiff(x = colnames(plot_data), y = "epoch")
@@ -777,34 +804,36 @@ ModelsBasedOnTextEmbeddings <- R6::R6Class(
         }
 
         if (!use_pl) {
-          measures <- names(plot_data[[1L]])
+          measures <- setdiff(names(plot_data[[1L]]), c("checkpoints", "final_epoch"))
           n_sample_type <- nrow(plot_data[[1L]][[measures[1L]]])
           checkpoints <- list()
+          final_epoch <- list()
           for (i in seq.int(n_folds)) {
-            checkpoints[i] <- list(
-              plot_data[[i]][["checkpoints"]]
-            )
+            checkpoints[i] <- list(plot_data[[i]][["checkpoints"]])
+            final_epoch[i] <- list(plot_data[[i]][["final_epoch"]])
           }
         } else {
-          measures <- names(plot_data[[1L]][[1L]])
+          measures <- setdiff(names(plot_data[[1L]][[1L]]), c("checkpoints", "final_epoch"))
           n_sample_type <- nrow(plot_data[[1L]][[as.numeric(pl_step)]][[measures[1L]]])
           checkpoints <- list()
+          final_epoch <- list()
           for (i in seq.int(n_folds)) {
-            checkpoints[i] <- list(
-              plot_data[[i]][[as.numeric(pl_step)]][["checkpoints"]]
-            )
+            checkpoints[i] <- list(plot_data[[i]][[as.numeric(pl_step)]][["checkpoints"]])
+            final_epoch[i] <- list(plot_data[[i]][[as.numeric(pl_step)]][["final_epoch"]])
           }
         }
       } else {
         n_folds <- 1L
         if (!use_pl) {
-          measures <- names(plot_data[[index_final]])
+          measures <- setdiff(names(plot_data[[index_final]]), c("checkpoints", "final_epoch"))
           n_sample_type <- nrow(plot_data[[index_final]][[measures[1L]]])
           checkpoints <- plot_data[[index_final]][["checkpoints"]]
+          final_epoch <- plot_data[[index_final]][["final_epoch"]]
         } else {
-          measures <- names(plot_data[[index_final]][[1L]])
+          measures <- setdiff(names(plot_data[[index_final]][[1L]]), c("checkpoints", "final_epoch"))
           n_sample_type <- nrow(plot_data[[index_final]][[as.numeric(pl_step)]][[measures[1L]]])
           checkpoints <- plot_data[[index_final]][[as.numeric(pl_step)]][["checkpoints"]]
+          final_epoch <- plot_data[[index_final]][[as.numeric(pl_step)]][["final_epoch"]]
         }
       }
 
@@ -921,7 +950,8 @@ ModelsBasedOnTextEmbeddings <- R6::R6Class(
         list(
           aggregated = result_list,
           folds = results_folds,
-          checkpoints = checkpoints
+          checkpoints = checkpoints,
+          final_epoch = final_epoch
         )
       )
     },
@@ -1071,16 +1101,19 @@ ModelsBasedOnTextEmbeddings <- R6::R6Class(
           best_idx <- min(which(relevant_range$smoothed_delta == min(relevant_range$smoothed_delta)))
         }
 
-          #Select learning rate with maximum increase
-          lr_idx <- min(which(relevant_range$smoothed_delta == min(relevant_range$smoothed_delta)))
-
+        # Select learning rate with minimum decrease (1.1.7 heuristic)
+        lr_idx <- min(which(relevant_range$smoothed_delta == max(relevant_range$smoothed_delta)))
 
         best <- relevant_range$lr_rate[best_idx]
         lr <- relevant_range$lr_rate[lr_idx]
 
-        if (self$last_training$config$lr_scheduler=="Linear"){
-        lr=1e-6
-          }
+        if (
+          self$last_training$config$lr_scheduler == "Linear" ||
+            self$last_training$config$lr_scheduler == "CosineAnnealing"
+        ) {
+          lr <- lr / 10
+          best <- relevant_range$lr_rate[max(1L, best_idx - 2L)]
+        }
 
         if (best > lr) {
           self$last_training$config$lr_rate <- best

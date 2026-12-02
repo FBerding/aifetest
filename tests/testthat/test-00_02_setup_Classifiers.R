@@ -42,9 +42,9 @@ test_that("Setup Classifier Data", {
         name = "Test_extractor",
         label = "Test Extractor",
         text_embeddings = dataset_list[["LargeDataSetForTextEmbeddings"]],
-        features = 32,
-        method = method,
-        orthogonal_method = "matrix_exp",
+        features = 32L,
+        fe_type = method,
+        orthogonal_method = "None",
         noise_factor = 0.002
       )
       extractor$train(

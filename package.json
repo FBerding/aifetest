@@ -1,0 +1,12 @@
+{
+  "name": "aifetest",
+  "version": "1.1.7",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev_server.mjs",
+    "start": "node dev_server.mjs",
+    "build": "node --check dev_server.mjs",
+    "lint": "node --check dev_server.mjs"
+  }
+}

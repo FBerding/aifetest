@@ -29,7 +29,7 @@ def get_Optimizer(
         return torch.optim.Adam(
             lr=lr_rate,
             params=params,
-            weight_decay=lr_rate / 10,
+            weight_decay=1e-2,
         )
     elif optimizer_method == "RMSprop":
         return torch.optim.RMSprop(
@@ -72,13 +72,15 @@ def get_lr_scheduler(
     max_lr: float,
     min_lr: float,
 ):
-    warm_up_steps = math.floor(total_epochs * lr_warm_up_ratio)
-    main_steps = total_epochs - warm_up_steps
+    # Convert epoch counts to batch steps since scheduler.step() runs per batch
+    warm_up_epochs = math.floor(total_epochs * lr_warm_up_ratio)
+    warm_up_steps = warm_up_epochs * batches_per_epoch
+    main_steps = max(1, (total_epochs - warm_up_epochs) * batches_per_epoch)
 
     if scheduler_type == "Linear":
         scheduler_main = torch.optim.lr_scheduler.LinearLR(
             optimizer,
-            start_factor=1,
+            start_factor=1.0,
             end_factor=min_lr / max_lr,
             total_iters=main_steps,
         )
@@ -86,24 +88,25 @@ def get_lr_scheduler(
         scheduler_main = torch.optim.lr_scheduler.CyclicLR(
             optimizer, base_lr=min_lr, max_lr=max_lr, step_size_up=5 * batches_per_epoch
         )
+    elif scheduler_type == "CosineAnnealing":
+        scheduler_main = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=main_steps, eta_min=0.0, last_epoch=-1
+        )
     elif scheduler_type == "None":
-        scheduler_main = None
+        return None
     else:
         raise ValueError(f"Unknown scheduler type: {scheduler_type!r}")
 
-    if scheduler_main is not None and lr_warm_up_ratio > 0.0:
+    if warm_up_steps > 0:
         scheduler_warm_up = torch.optim.lr_scheduler.LinearLR(
             optimizer,
             start_factor=min_lr / max_lr,
-            end_factor=1,
+            end_factor=1.0,
             total_iters=warm_up_steps,
         )
-        scheduler = torch.optim.lr_scheduler.SequentialLR(
+        return torch.optim.lr_scheduler.SequentialLR(
             schedulers=[scheduler_warm_up, scheduler_main],
             optimizer=optimizer,
             milestones=[warm_up_steps],
         )
-    else:
-        scheduler = scheduler_main
-
-    return scheduler
+    return scheduler_main
