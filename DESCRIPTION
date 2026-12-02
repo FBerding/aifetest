@@ -1,5 +1,5 @@
 Type: Package
-Package: aifeducation
+Package: aifetest
 Title: Artificial Intelligence for Education
 Version: 1.1.7
 Authors@R: c(
