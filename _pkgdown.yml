@@ -1,0 +1,152 @@
+url: https://fberding.github.io/aifeducation/
+template:
+  math-rendering: katex
+  light-switch: true
+  theme-dark: breeze-dark
+  bootstrap: 5
+
+navbar:
+  structure:
+    left:  [intro, reference, articles, tutorials, news]
+    right: [search, github]
+  components:
+    articles:
+      text: "Articles"
+      menu:
+      - text: "For users"
+      - text: "-----------------------------------"
+      - text: "Part I: Introduction"
+      - text: "01 Get started"
+        href: "articles/aifeducation.html"
+      - text: "02 Aifeducation Studio"
+        href: "articles/gui_aife_studio.html"
+      - text: "03 Using the Package without Studio"
+        href: "articles/classification_tasks.html"
+      - text: "04 Model configuration"
+        href: "articles/model_configuration.html"
+      - text: "05 Sharing and Using Trained AI/Models"
+        href: "articles/sharing_and_publishing.html"
+      - text: "-----------------------------------"
+      - text: "Part II: Extensions"
+      - text: "06 ProtoNet"
+        href: "articles/protonet.html"
+      - text: "-----------------------------------"
+      - text: "Appendix"
+      - text: "Appendix 01 Layers and Stacks"
+        href: "articles/a01_layers_stacks.html"
+      - text: "Appendix 02 Supported Base Models"
+        href: "articles/a02_base_model_types.html"
+
+
+reference:
+- title: For Users
+- subtitle: Installation and Configuration
+- contents:
+  - has_concept("Installation and Configuration")
+
+- subtitle: AI for Education Studio
+- contents:
+  - has_concept("Graphical User Interface")
+  - has_concept("Auxiliary GUI Functions")
+
+- subtitle: Saving and Loading
+- contents:
+  - has_concept("Saving and Loading")
+
+- subtitle: Data Management
+- contents:
+  - has_concept("Data Management")
+
+- subtitle: Tokenizer
+- contents:
+  - has_concept("Tokenizer")
+
+- subtitle: Base Models and Transformers
+- contents:
+  - has_concept("Base Model")
+
+- subtitle: Text Embedding Models
+- contents:
+  - has_concept("Text Embedding")
+
+- subtitle: Classification models based on text embeddings
+- contents:
+  - has_concept("Classification")
+
+- subtitle: Oversampling Approaches
+- contents:
+  - has_concept("oversampling_approaches")
+
+- subtitle: Performance Measures
+- contents:
+  - has_concept("performance measures")
+
+- subtitle: Memory and cache management
+- contents:
+  - has_concept("Memory Cache")
+
+- title: For Developers
+- subtitle: R6 Classes
+- contents:
+  - has_concept("R6 Classes for Developers")
+
+- subtitle: Utils for Tokenizer
+- contents:
+  - has_concept("Utils Transformers Developers")
+
+- subtitle: Oversampling Approaches
+- contents:
+  - has_concept("oversampling_approaches Developers")
+
+- subtitle: Parameter Management
+- contents:
+  - has_concept("Parameter Dictionary")
+
+- subtitle: File Management
+- contents:
+  - has_concept("Utils File Management Developers")
+
+- subtitle: Utils General
+- contents:
+  - has_concept("Utils Developers")
+
+- subtitle: Utils Documentation
+- contents:
+  - has_concept("Utils Documentation")
+
+- subtitle: Utils Python
+- contents:
+  - has_concept("Utils Python Developers")
+
+- subtitle: Utils Python for Data Management
+- contents:
+  - has_concept("Utils Python Data Management Developers")
+
+- subtitle: Utils Logging
+- contents:
+  - has_concept("Utils Log Developers")
+
+- subtitle: Utils Sustainability Tracking
+- contents:
+  - has_concept("Utils Sustainability Developers")
+
+- subtitle: Utils Argument Checks
+- contents:
+  - has_concept("Utils Checks Developers")
+
+- subtitle: Utils for AI for Education Studio
+- contents:
+  - has_concept("Utils Studio Developers")
+
+- subtitle: Utils Test of the Package
+- contents:
+  - has_concept("Utils TestThat Developers")
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,458 @@
+---
+title: "04 Model and training configuration"
+author: "Florian Berding, Julia Pargmann, Andreas Slopinski, Elisabeth Riebenbauer, Karin Rebmann"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{04 Model and training configuration}
+  %\VignetteEncoding{UTF-8}
+  %\VignetteEngine{knitr::rmarkdown}
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+library(aifeducation)
+```
+
+# 1 Introduction and Overview
+
+Training an AI model requires a lot of data, and it consumes both time
+and energy. In general, several model configurations have to be tested
+before the best performing model is achieved. Thus, it is very important
+to choose a good starting configuration to avoid unnecessary
+computations and time investments. With the help of this vignette we
+would like to present research results that provide rules of thumb for
+creating AI models that are efficient in computation and offer potential
+for a good performance.
+
+The vignette is structured according to the three main objects that are
+used in *aifeducation*. These are the *base models*, the *text embedding
+models* and the *classifiers.*
+
+# 2 Base Models
+
+The base models are the core models for understanding natural language.
+Assuming that researchers from educational and social sciences only have
+access to limited data and computational resources, AI models should be
+as small and efficient as possible. In recent years, researchers
+generated some insights into how language models can be reduced in size
+without losing too much of their performance. In the following, we
+present some of the concepts that can be realized with *aifeducation*.
+
+**Vocabulary size and embedding matrix**
+
+A first step in creating a language model is to generate a vocabulary
+that is used to split text into tokens. With the help of an embedding
+matrix, these tokens are translated into a numerical representation:
+Every token is transformed into a vector with the same dimension. The
+number of rows of the embedding matrix equals the number of tokens,
+while the number of columns can be chosen by the developer. In the
+original study by Devlin et al. (2019, p. 4174), the BERT model used a
+vocabulary size of 30,000 tokens. In the study conducted by Zhao et al.
+(2019, p.2), they calculated a vocabulary with about 5,000 tokens to be
+able to completely cover the textual data. Furthermore, they calculated
+a vocabulary with about 30,000 tokens that included about 94% of the
+tokens of the small vocabulary. Thus, the smaller vocabulary has the
+potential to represent the textual data in a more efficient way. Chen et
+al. (2019, p. 3494) report study results showing that for classification
+tasks, a vocabulary size of 100 to 999 tokens can be enough for a
+reasonable performance while a vocabulary size of 1,000 to 10,000 is
+required for natural language inference. Gowda and May (2020, p. 3960)
+revealed that for small and medium data sizes, a vocabulary of 8,000
+tokens provides good performance. While a large vocabulary is able to
+represent rare words better, words with a higher frequency even are
+covered well with a smaller vocabulary (Ganesh et al. 2021, p. 1070).
+Thus, we recommend to try a vocabulary size of 10,000.
+
+It is important to note that the vocabulary size has in impact on how
+words are split into tokens. As Kaya and Tantug (2024, p. 5) illustrate,
+a higher vocabulary size allows a tokenizer to split words into a
+smaller number of tokens while a smaller vocabulary size requires the tokenizer
+to use more tokens. Thus, the length of the token sequence generated for
+a given chunk of text is longer for a tokenizer with a small vocabulary
+compared to a tokenizer with a large vocabulary. In order to describe
+this effect, Kaya and Tantug (2024, p. 5) propose the *tokenization
+granularity rate,* which is calculated as the number of all tokens
+divided by all words. As a consequence, reducing the vocabulary size
+requires an increase of the maximal sequence length of a transformer in
+order to allow the transformer to process the same number of words.
+
+The study by Wies et al. (2021) investigates the relationship between
+the vocabulary size, the dimension of the embedding matrix, and the
+width/depth of a transformer model (hidden size and number of layers).
+They are able to show that the size and dimension of the embedding
+matrix should be equal or larger as the hidden size of the transformer
+model. As explained above, the vocabulary size will generally be greater
+as 1,000. It can be treated as a given parameter. Thus, the dimension of
+the embedding matrix should be equal or larger as the hidden size. Since
+*aifeducation* relies on the *transformers* library, all base models
+implemented in *aifeducation* use the hidden size as a dimension for the
+embedding matrix, ensuring that they equal in size. Thus, this
+recommendation is always satisfied.
+
+**Width vs depth**
+
+Levine et al. (2020, p. 2) investigate the architecture of transformers
+and reveal that the minimal depth of a transformer encoder with
+multi-head attention should be $L_{min}=log(d)$, where $d$ is the hidden
+size. For example, if the hidden size of the attention layer is 768,
+this formula suggests at least $L_{min}=log(768)=6.64379$, so seven
+layers. In addition, their work offers a formula for estimating the
+optimal depth depending on the hidden size (Levine et al. 2020, p. 8):
+$$L_{optim}(d)=\frac{log(d)-5.039}{0.0555}$$ For a hidden size of 768,
+$L_{optim}(768)=28.91513033$ would be about 29 layers.
+
+**Number of attention heads**
+
+The hidden size (the width of the layers) of a transformer has an
+influence on how well the attention mechanism can be used. Wies et al.
+(2021) showed that the product of the number of attention head $H$ and
+the dimension of the internal attention representation $d_{a}$ should
+equal the dimension of the hidden size $d$ of a transformer. In case
+that this product is greater than the hidden dimension $d$, a bottleneck
+occurs - reducing the performance of the model. In *aifeducation,* all
+transformers determine the dimension $d_{a}$ with $d_{a}=d/H$, ensuring
+that this rule is always fulfilled. Please do not confuse the internal
+attention representation $d_{a}$ with the intermediate size of a
+multi-head attention layer.
+
+Regarding the number of attention heads, Liu, Liu, and Han (2021)
+develop a single-head attention and show that a transformer with
+single-head attention achieves better performance than a transformer
+with multi-head attention and a similar model size. Before this study,
+Michel, Omer, and Neubig (2019, p. 4) revealed that at *test* time, one
+head is enough for stable performance even when the model was trained
+with 12 or 16 heads. Based on these findings, Ganesh et al. (2021, p.
+1068) conclude that 1 to 2 heads in encoder layers can be sufficient for
+high accuracy. Voita et al. 2019 (p. 5802) showed that a high number of
+attention heads can be removed after training without a significant
+decrease in a model's performance. The study also reveals that training
+a model from scratch with a reduced number of attention heads results in
+a lower performance, compared with a model trained with a higher number
+of heads and pruning after training. However, the difference is only
+small (Voita et al. 2019, p. 5803). To sum up, we recommend to start
+modeling with 1 or up to 2 attention heads per layer.
+
+# 3 Text Embedding Models
+
+Text embedding models are built on top of a base model. They are used to
+create a numerical representation from raw texts that is able to
+represent the semantic meaning of a text as best as possible. These
+representations are used for further downstream tasks such as
+classification.
+
+Rogers, Kovaleva, and Rumshisky (2020) summarize the knowledge about how
+BERT models work, providing a good starting point for deriving
+recommendations for a "good" configuration of a text embedding model.
+Their review provides some evidence that most information about linear
+word order is represented in the lower layers, while the middle layers
+represent mainly syntactic information. It is not clear where semantic
+knowledge is located but it seems that semantic information is spread
+across all layers. The final layer is the most task-specific layer,
+which changes most during fine-tuning.
+
+Since a text embedding model aims to provide a numerical representation
+that can be used for varying tasks, the final layer may not be the best
+choice due to its connection to the learning objective (e.g., masked
+language modeling). A study conducted by Liu et al. (2019, p. 1078)
+investigates the performance of models on 16 linguistic tasks, revealing
+that for transformers, there is no single best layer, but the best
+layers are located in an area in the middle and up to the two-thirds
+layer. In the original study done by Devlin et al. (2019, p. 4179), the
+BERT model performed best with the representation drawn from the the
+second-to-last hidden layer, a weighted sum of the last four layers, and
+a concatenation of the last four layers for named entity recognition.
+
+The usual approach to generate representations for texts is to use the
+representation of the [CLS] token from the final layer. However, as
+stated above, the representation of other layers may be more easily
+transferable to varying tasks. Furthermore, instead of using the
+representation of the [CLS] token, representations of other tokens or a
+mean of their representations can be used. In Tanaka et al.'s (2020, p.
+151) study, the mean of the representations of all tokens (except
+special tokens) performs better for a classification task than the
+representation of the [CLS] token. The representations are drawn from
+the final layer. Toshniwal et al. (2020, p. 168) use the weighted
+average of all layers to generate token representations which are
+reduced in their number of dimensions. They compare six different
+methods of aggregating the different token representations to a single
+text representation and reveal that average pooling is inferior to all
+other methods, while max pooling is a simple and competitive method
+(Toshniwal et al. 2020, p. 169), as "max pooling takes the maximum value
+over time for each dimension of the contextualized embeddings within the
+span." (Toshniwal et al. 2020, p. 168). In contrast, the study conducted
+by Ma et al. (2019) reveals that max pooling is better than CLS and mean
+pooling is superior to max pooling. However, the results in Ma et al.'s
+(2019) study are averaged across different layers, providing limited
+information on how to combine the different pooling methods with
+different layers. To sum up, we recommend to use the embeddings between
+the middle and the two-thirds layer in combination with max or mean
+pooling.
+
+# 4 Classifiers
+
+Classifiers are built on top of a text embedding model and represent the
+final step for classification tasks. Although the underlying transformer
+is not part of training, a classifier is still a challenge since the training relies
+on the transformers' hidden size. For example,
+the hidden size in the original BERT model is 768 for the base and 1024
+for the large version (Devlin et al. 2019, p. 4173). Since data
+availability is low in educational and social sciences, low performance
+is possible.
+
+A solution to solve this problem is to reduce the number of dimensions, as
+proposed by Ganesan et al. (2021). In their study they investigate the
+relationship between the sample size, dimension, and a dimension reduction
+method. The text representations were built by calculating the mean over
+all tokens of the second to last layer (Ganesan et al. 2021, p. 4517).
+Their central findings are
+
+-   that fine-tuning a transformer with only a few training examples
+    (10,000) results in a lower performance than using a not fine-tuned
+    transformer (Ganesan et al. 2021, p. 4519).
+-   Principal component analysis performed best, but multy-layer
+    non-linear auto-encoders (NLAE) are also a good choice (Ganesan et
+    al. 2021, p. 4520).
+-   that the number of dimensions depends on the specific task. However,
+    a larger training sample allows for a higher number of dimension. In
+    some cases, about $1/12$ to $1/6$ of the dimensions were sufficient
+    (Ganesan et al. 2021, p. 4522).
+
+The work of Ganesan et al. (2021) shows that reducing the dimensions is
+is a good choice when the transformer model uses a large hidden size. 
+A similar finding was reported in a study by Takeshita et al. (2025). Their study shows 
+that randomly dropping 50% of the dimensions
+leads only to a minor decrease in performance in classification tasks.
+
+You can apply these findings to a classification model using either of the following methods:
+
+- the parameter `feat_size` during model configuration; or
+- train and use a feature extractor. Since most models in *aifeducation* work with sequential data, 
+  the package contains an LSTM (`fe_method="LSTM"`), as well as a 
+  dense feature extractor (`fe_method="Dense"`). To use it for a classifier, create a
+  `TEFeatureExtractor` and provide the trained extractor when configuring the model.
+
+See section vignette [03 Using R
+syntax](classification_tasks.html) or [02 Using the graphical user interface
+Aifeducation - Studio](gui_aife_studio.html) for more details.
+
+# 5 Training
+
+After deciding about the configuration of a model finding good training settings
+is the next step. 
+
+
+*batch size* and *learning rate* 
+
+`batch_size` sets the number of cases to be processed
+simultaneously. Large batch sizes make use of the capacity of modern machines.
+This makes it possible to effectively train large models with large data sets, while saving computational time. 
+The `batch_size` is closely related to the learning rate as several studies shows.
+
+Although large batch sizes seem preferable for saving computational time, small batch sizes 
+lead to better performance due to the generalisation gap (Keskar et al., 2017 p. 2).
+The generalisation gap describes the observation that large batch sizes tend
+to poor generalisation performance on test data sets compared to models trained
+with a small batch size (Keskar et al., 2017 p. 3). 
+
+A study conducted by Masters and Luschi (2018) suggests ways to achieve good
+batch size for using `"SGD"` as optimizer. Their study shows that smaller batch sizes
+offer more stable and reliable training and at the same time achieve better
+generalisation performance. Batch sizes
+between 4 and 32 lead to the best performance. Increasing the batch size also 
+reduces the range of learning rates that provide stable convergence (Masters & Luschi 2018, p. 18).
+Good values for the *base* learning rate ($\eta_{Base}$) for batch sizes between 4 and 32 are in the range of 
+$2^{-6}$ and $2^{-10}$ (Masters & Luschi 2018, p. 15). Similar results report He, Liu et al. (2019) showing that 
+the ratio of batch size to learning rate ${batch size}/{learning rate}$ should be 
+as small as possible in order to achieve good generalisation performance. 
+
+Goyal et al. (2017, p. 7) demonstrate that gradually increasing the learning rate at the beginning of training
+can help achieve the performance of training with small batch sizes, even when 
+using large batch sizes. In this approach, training begins with a small learning 
+rate that increases steadily until it reaches the target learning rate at a specific epoch. 
+After this, the regular learning rate scheduler is applied. 
+Masters and Luschi (2018, p. 11) corroborate this finding, 
+yet assert that optimal performance is still attained with small batch sizes. 
+They use about 5% of the epochs for the warm-up. 
+
+Marek et al. (2025, p. 6) demonstrate that small batch sizes are more robust to all of
+Adam's hyperparameters. 
+
+Please note that there are exceptions to this rule. In the context of contrastive
+learning, higher batch sizes tend to generate better generalisation performance 
+(Chen et al., 2020).
+
+Another approach to find a good learning rate is to use a learning rate finder which is suggested by
+Smith (2015). The learning rater finder trains a model for some steps and increases the learning rate
+after each step. The minimum learning rate is the learning rate where the performance
+measure increases and the maximum learning rate is the last learning rate before the
+performance measure becomes unstable.
+
+In *aifeducation* you can use a learning rater finder by setting the argument `lr_rate = 0.0` or
+`lr_min = 0.0`. Please note, that the packages is based on Smith's (2015) idea but uses
+a different implementation:
+
+- For every learning rate the model is trained for a specific number of
+  epochs without changing the learning rate during training.
+- For every learning rate the model uses the same initial weights and parameters. 
+- The resulting statistics is smoothed.
+- All calculations are done with the smoothed data.
+- Learning rates are chosen from the largest range of stable values.
+- The maximum learning rate is the learning rate at the turning point of the 
+  smoothed loss distribution. The minimum learning rate is the smallest learning
+  rate within the selection range.
+  
+
+Based on these results we **recommend to use the learning rate finder**. If you want to
+set the learning rate manually start with `batch_size = 32`. For calculating
+the corresponding learning rate you first have to choose a base learning rate $\eta_{Base}$. Based 
+on the work by Masters and Luschi (2018) we recommend to set $\eta_{Base}=2^{-10}$.
+The learning rate to apply can now be calculated as $\eta=\eta_{Base}*batchsize$.
+For a batch size of 32 this is $\eta = 2^{-10}*32 = 0.03125$. We set `lr_rate = 3e-2`.
+Based on the work of Goyal et al. (2017), we recommend using the first 
+5% (`lr_warm_up_ratio = 0.05`) to 10 % (`lr_warm_up_ratio = 0.1`)
+of epochs for warum-up. 
+
+*Epochs*
+
+The number of epochs determines how many times the model goes through the complete training data.
+If you are unsure about the required number of epochs, set a high value.
+The best-generalisation state is determined automatically. All models except `BaseModel`s
+have an early stop rule to prevent unnecessary computations during training.
+
+
+# 6 Limitations
+
+Please note that the findings presented in this vignette refer to
+different architectures of AI models. In general, the results cannot be
+transferred directly to other model architectures. Thus, all
+recommendations can only serve as a rule of thumb.
+
+# References
+
+Chen, T., Kornblith, S., Norouzi, M. & Hinton, G. (2020). A Simple Framework 
+for Contrastive Learning of Visual Representations. 
+<https://doi.org/10.48550/arXiv.2002.05709>
+
+Chen, W., Su, Y., Shen, Y., Chen, Z., Yan, X., & Wang, W. Y. (2019). How
+Large a Vocabulary Does Text Classification Need? A Variational Approach
+to Vocabulary Selection. In J. Burstein, C. Doran, & T. Solorio (Eds.),
+Proceedings of the 2019 Conference of the North (pp. 3487–3497).
+Association for Computational Linguistics.
+<https://doi.org/10.18653/v1/N19-1352>
+
+Devlin, J., Chang, M.‑W., Lee, K., & Toutanova, K. (2019). BERT:
+Pre-training of Deep Bidirectional Transformers for Language
+Understanding. In J. Burstein, C. Doran, & T. Solorio (Eds.),
+Proceedings of the 2019 Conference of the North (pp. 4171–4186).
+Association for Computational Linguistics.
+<https://doi.org/10.18653/v1/N19-1423>
+
+Ganesan, A. V., Matero, M., Ravula, A. R., Vu, H., & Schwartz, H. A.
+(2021). Empirical Evaluation of Pre-trained Transformers for Human-Level
+NLP: The Role of Sample Size and Dimensionality. Proceedings of the
+Conference. Association for Computational Linguistics. North American
+Chapter. Meeting, 2021, 4515–4532.
+<https://doi.org/10.18653/v1/2021.naacl-main.357>
+
+Ganesh, P., Chen, Y., Lou, X., Khan, M. A., Yang, Y., Sajjad, H., Nakov,
+P., Chen, D., & Winslett, M. (2021). Compressing Large-Scale
+Transformer-Based Models: A Case Study on BERT. Transactions of the
+Association for Computational Linguistics, 9, 1061–1080.
+<https://doi.org/10.1162/tacl_a_00413>
+
+Goyal, P., Dollár, P., Girshick, R., Noordhuis, P., Wesolowski, L., Kyrola, A., 
+Tulloch, A., Jia, Y. & He, K. (2017, 8. Juni). Accurate, Large Minibatch SGD:
+Training ImageNet in 1 Hour.
+
+Gowda, T., & May, J. (2020). Finding the Optimal Vocabulary Size for
+Neural Machine Translation. In T. Cohn, Y. He, & Y. Liu (Eds.), Findings
+of the Association for Computational Linguistics: EMNLP 2020 (pp.
+3955–3964). Association for Computational Linguistics.
+<https://doi.org/10.18653/v1/2020.findings-emnlp.352>
+
+He, F., Liu, T. & Tao, D. (2019). Control Batch Size and Learning Rate to Generalize 
+Well: Theoretical and Empirical Evidence. In Advances in neural information 
+processing systems: Bd. 32. 32nd Conference on Neural Information Processing 
+Systems (NeurIPS 2019): Vancouver, Canada, 8-14 December 2019. Curran Associates Inc.
+
+Kaya, Y. B., & Tantuğ, A. C. (2024). Effect of tokenization granularity
+for Turkish large language models. Intelligent Systems with
+Applications, 21, 200335. <https://doi.org/10.1016/j.iswa.2024.200335>
+
+Levine, Y., Wies, N., Sharir, O., Bata, H., & Shashua, A. (2020). Limits
+to Depth Efficiencies of Self-Attention. In H. Larochelle, M. Ranzato,
+R. Hadsell, M.F. Balcan, & H. Lin (Eds.), Advances in Neural Information
+Processing Systems (Vol. 33, pp. 22640–22651). Curran Associates, Inc.
+<https://proceedings.neurips.cc/paper_files/paper/2020/file/ff4dfdf5904e920ce52b48c1cef97829-Paper.pdf>
+
+Liu, L., Liu, J., & Han, J. (2021). Multi-head or Single-head? An
+Empirical Comparison for Transformer Training.
+<https://doi.org/10.48550/arXiv.2106.09650>
+
+Liu, N. F., Gardner, M., Belinkov, Y., Peters, M. E., & Smith, N. A.
+(2019). Linguistic Knowledge and Transferability of Contextual
+Representations. In J. Burstein, C. Doran, & T. Solorio (Eds.),
+Proceedings of the 2019 Conference of the North (pp. 1073–1094).
+Association for Computational Linguistics.
+<https://doi.org/10.18653/v1/N19-1112>
+
+Ma, X., Wang, Z., Ng, P., Nallapati, R., & Xiang, B. (2019). Universal
+Text Representation from BERT: An Empirical Study.
+<https://doi.org/10.48550/arXiv.1910.07973>
+
+Masters, D. & Luschi, C. (2018). Revisiting Small Batch Training for
+Deep Neural Networks. <https://doi.org/10.48550/arXiv.1804.07612>
+
+Michel, P., Levy, O., & Neubig, G. (2019). Are Sixteen Heads Really
+Better than One? <https://doi.org/10.48550/arXiv.1905.10650>
+
+Rogers, A., Kovaleva, O., & Rumshisky, A. (2020). A Primer in BERTology:
+What We Know About How BERT Works. Transactions of the Association for
+Computational Linguistics, 8, 842–866.
+<https://doi.org/10.1162/tacl_a_00349>
+
+Smith, L. N. (2015). Cyclical Learning Rates for Training Neural Networks.
+<https://doi.org/10.48550/arXiv.1506.01186>
+
+Takeshita, S., Takeshita, Y., Ruffinelli, D. & Ponzetto, S. P. (2025). Randomly 
+Removing 50% of Dimensions in Text Embeddings has Minimal Impact on Retrieval and 
+Classification Tasks. <https://doi.org/10.48550/arXiv.2508.17744>
+
+Tanaka, H., Shinnou, H., Cao, R., Bai, J., & Ma, W. (2020). Document
+Classification by Word Embeddings of BERT. In L.-M. Nguyen, X.-H. Phan,
+K. Hasida, & S. Tojo (Eds.), Communications in Computer and Information
+Science. Computational Linguistics (Vol. 1215, pp. 145–154). Springer
+Singapore. <https://doi.org/10.1007/978-981-15-6168-9_13>
+
+Toshniwal, S., Shi, H., Shi, B., Gao, L., Livescu, K., & Gimpel, K.
+(2020). A Cross-Task Analysis of Text Span Representations. In S. Gella,
+J. Welbl, M. Rei, F. Petroni, P. Lewis, E. Strubell, M. Seo, & H.
+Hajishirzi (Eds.), Proceedings of the 5th Workshop on Representation
+Learning for NLP (pp. 166–176). Association for Computational
+Linguistics. <https://doi.org/10.18653/v1/2020.repl4nlp-1.20>
+
+Voita, E., Talbot, D., Moiseev, F., Sennrich, R., & Titov, I. (2019).
+Analyzing Multi-Head Self-Attention: Specialized Heads Do the Heavy
+Lifting, the Rest Can Be Pruned. In A. Korhonen, D. Traum, & L. Màrquez
+(Eds.), Proceedings of the 57th Annual Meeting of the Association for
+Computational Linguistics (pp. 5797–5808). Association for Computational
+Linguistics. <https://doi.org/10.18653/v1/P19-1580>
+
+Wies, N., Levine, Y., Jannai, D., & Shashua, A. (2021). Which
+transformer architecture fits my data? A vocabulary bottleneck in
+self-attention. <https://doi.org/10.48550/arXiv.2105.03928>
+
+Zhao, S., Gupta, R., Song, Y., & Zhou, D. (2019). Extremely Small BERT
+Models from Mixed-Vocabulary Training.
+<https://doi.org/10.48550/arXiv.1909.11687>
+
+
+
+
+

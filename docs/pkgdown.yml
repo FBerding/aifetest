@@ -1,0 +1,17 @@
+pandoc: 3.8.3
+pkgdown: 2.2.0
+pkgdown_sha: ~
+articles:
+  a01_layers_stacks: a01_layers_stacks.html
+  a02_base_model_types: a02_base_model_types.html
+  aifeducation: aifeducation.html
+  classification_tasks: classification_tasks.html
+  gui_aife_studio: gui_aife_studio.html
+  model_configuration: model_configuration.html
+  protonet: protonet.html
+  sharing_and_publishing: sharing_and_publishing.html
+  transformers: transformers.html
+last_built: 2026-09-19T04:03Z
+urls:
+  reference: https://fberding.github.io/aifeducation/reference
+  article: https://fberding.github.io/aifeducation/articles
